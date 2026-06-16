@@ -13,7 +13,7 @@ import { Transaction } from '../types';
 import { 
   PieChart, Target, Calendar, ListPlus, Tag, Trash2, Edit2, 
   Plus, Download, Upload, Loader2, TrendingUp, TrendingDown,
-  BarChart4, ArrowUpRight, ArrowDownRight, Sparkles 
+  BarChart4, ArrowUpRight, ArrowDownRight, Sparkles, Check, X 
 } from 'lucide-react';
 
 interface BudgetManagerProps {
@@ -27,6 +27,7 @@ interface BudgetManagerProps {
   typeLabel: string;
   newLabel: string;
   mobileInputOnly?: boolean;
+  pierreApiKey?: string;
 }
 
 // Helpers reutilizados do código original
@@ -53,7 +54,8 @@ export default function BudgetManager({
   subtitle,
   typeLabel,
   newLabel,
-  mobileInputOnly = false
+  mobileInputOnly = false,
+  pierreApiKey = ''
 }: BudgetManagerProps) {
   const currentYearMonth = new Date().toISOString().slice(0, 7);
   
@@ -80,6 +82,141 @@ export default function BudgetManager({
   };
 
   const [formData, setFormData] = useState(defaultForm);
+
+  // --- ESTADOS DO ASSISTENTE PIERRE IA ---
+  const [aiPrompt, setAiPrompt] = useState('');
+  const [aiLoading, setAiLoading] = useState(false);
+  const [aiSuggested, setAiSuggested] = useState<{
+    type: 'income' | 'expense';
+    description: string;
+    amount: number;
+    category: string;
+    period: string;
+  } | null>(null);
+  const [aiError, setAiError] = useState('');
+
+  const handleAIAnalyze = async () => {
+    const keyToUse = pierreApiKey || import.meta.env.VITE_PIERRE_API_KEY || '';
+    if (!keyToUse) {
+      setAiError('Configure sua chave de API do Pierre IA nas Configurações!');
+      return;
+    }
+
+    if (!aiPrompt.trim()) {
+      setAiError('Por favor, digite o que você comprou ou recebeu primeiro.');
+      return;
+    }
+
+    setAiLoading(true);
+    setAiError('');
+    setAiSuggested(null);
+
+    try {
+      const response = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Authorization': `Bearer ${keyToUse}`
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          response_format: { type: 'json_object' },
+          messages: [
+            {
+              role: 'system',
+              content: `Você é o Pierre IA, assistente inteligente de gestão financeira integrado ao FinHub. Seu trabalho é ler anotações ou falas transcritas em português brasileiro sobre transações financeiras e devolvê-las estruturadas no formato JSON solicitado.
+
+Você DEVE responder com um JSON estrito contendo obrigatoriamente os seguintes campos:
+- "type": "expense" (para despesas, pagamentos, custos, almoços, contas de luz) ou "income" (para receitas, pix recebidos, ganhos, salários).
+- "amount": número decimal contendo o valor total da transação.
+- "category": sugestão de categoria de despesa ou receita (conforme aplicável) mais lógica entre as que foram fornecidas nas listas permitidas.
+- "description": frase curta limpa de no máximo 4 palavras identificando o destino do gasto ou origem da receita (ex: "iFood (Jantar)" ao invés de "gastei com iFood ontem", "Supermercado" ao invés de "fui no mercado fazer compras").
+- "period": data no formato "YYYY-MM" (por exemplo, "2026-06"). Se o usuário indicar que foi ontem ou no mês passado, analise a diferença e determine o mês e ano correspondentes, caso contrário use o período corrente de referência "${selectedPeriod}".
+
+Suas categorias de RECEITA permitidas são: ${JSON.stringify(incomeCategories)}.
+Suas categorias de DESPESA permitidas são: ${JSON.stringify(expenseCategories)}.
+Mês corrente de referência do sistema: ${selectedPeriod}.`
+            },
+            {
+              role: 'user',
+              content: `Frase descriptiva ou comando do usuário: "${aiPrompt}"`
+            }
+          ],
+          temperature: 0.1
+        })
+      });
+
+      if (!response.ok) {
+        throw new Error('Chave inválida ou limite de créditos da API excedido.');
+      }
+
+      const rawData = await response.json();
+      const contentStr = rawData.choices?.[0]?.message?.content;
+      if (!contentStr) {
+        throw new Error('Sem resposta da API de IA.');
+      }
+
+      const parsed = JSON.parse(contentStr);
+      if (parsed && typeof parsed.amount === 'number' && parsed.type && parsed.category && parsed.description) {
+        // Garantir categoria válida
+        let matchedCat = parsed.category;
+        const targetCats = parsed.type === 'income' ? incomeCategories : expenseCategories;
+        if (!targetCats.includes(matchedCat)) {
+          matchedCat = targetCats[0] || 'Outros';
+        }
+
+        setAiSuggested({
+          type: parsed.type,
+          description: parsed.description,
+          amount: parsed.amount,
+          category: matchedCat,
+          period: parsed.period || selectedPeriod
+        });
+        setAiPrompt('');
+      } else {
+        throw new Error('A IA respondeu, mas os dados estruturados vieram incompletos.');
+      }
+    } catch (err: any) {
+      console.error(err);
+      setAiError(err.message || 'Erro ao conectar ou interpretar com o Pierre IA. Certifique-se de que sua chave é válida.');
+    } finally {
+      setAiLoading(false);
+    }
+  };
+
+  const handleAIConfirm = async () => {
+    if (!aiSuggested) return;
+    try {
+      const newId = Date.now().toString();
+      await setDoc(doc(db, 'users', user.uid, collectionName, newId), {
+        type: aiSuggested.type,
+        category: aiSuggested.category,
+        amount: aiSuggested.amount,
+        period: aiSuggested.period || selectedPeriod,
+        description: aiSuggested.description,
+        isInstallment: false,
+        isRecurring: false
+      });
+      setAiSuggested(null);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.CREATE, `users/${user.uid}/${collectionName}`);
+    }
+  };
+
+  const handleAIApplyToForm = () => {
+    if (!aiSuggested) return;
+    setFormData({
+      type: aiSuggested.type,
+      description: aiSuggested.description,
+      amount: String(aiSuggested.amount),
+      category: aiSuggested.category,
+      isInstallment: false,
+      installmentsCount: 2,
+      isRecurring: false,
+      recurringEndPeriod: ''
+    });
+    setAiSuggested(null);
+  };
 
   const activeCategoryList = formData.type === 'income' ? incomeCategories : expenseCategories;
   
@@ -604,167 +741,290 @@ export default function BudgetManager({
 
       <div className={`grid grid-cols-1 ${mobileInputOnly ? '' : 'lg:grid-cols-3'} gap-6`}>
         
-        {/* FORMULÁRIO DE ADICIONAR / EDITAR */}
-        <div className={`${mobileInputOnly ? 'col-span-1' : 'lg:col-span-1'} bg-[#0f172a] border border-[#1e293b] p-6 rounded-3xl h-fit shadow-lg`}>
+        {/* COLUNA ESQUERDA: FORMULÁRIO MANUAL & ASSISTENTE PIERRE IA */}
+        <div className={`${mobileInputOnly ? 'col-span-1' : 'lg:col-span-1'} space-y-6`}>
           
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-6 gap-3 border-b border-[#1e293b] pb-4">
-            <h3 className="text-white font-semibold flex items-center text-sm">
-              <ListPlus size={18} className="mr-2 text-[#60a5fa]" />
-              {editingId ? 'Editar Transação' : newLabel}
-            </h3>
+          {/* FORMULÁRIO DE ADICIONAR / EDITAR */}
+          <div className="bg-[#0f172a] border border-[#1e293b] p-6 rounded-3xl h-fit shadow-lg">
             
-            {collectionName === 'plannedTransactions' && !editingId && !mobileInputOnly && (
-              <div className="flex space-x-1">
-                <button 
-                  type="button" 
-                  onClick={downloadCSVTemplate} 
-                  className="flex items-center p-1.5 bg-slate-900 hover:bg-[#1e293b] text-slate-350 rounded-lg transition-colors border border-[#1e293b]" 
-                  title="Baixar Modelo de Excel em formato CSV"
-                >
-                  <Download size={14} className="mr-1" /> <span className="text-[10px] font-bold">Padrão</span>
-                </button>
-                <button 
-                  type="button" 
-                  onClick={() => fileInputRef.current?.click()} 
-                  className="flex items-center p-1.5 bg-[#4ade80]/10 hover:bg-[#4ade80]/20 text-[#4ade80] rounded-lg transition-colors border border-[#4ade80]/20" 
-                  title="Importar planilhas preenchidas"
-                >
-                  <Upload size={14} className="mr-1" />
-                  <span className="text-[10px] font-bold">Planilha</span>
-                </button>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between mb-6 gap-3 border-b border-[#1e293b] pb-4">
+              <h3 className="text-white font-semibold flex items-center text-sm">
+                <ListPlus size={18} className="mr-2 text-[#60a5fa]" />
+                {editingId ? 'Editar Transação' : newLabel}
+              </h3>
+              
+              {collectionName === 'plannedTransactions' && !editingId && !mobileInputOnly && (
+                <div className="flex space-x-1">
+                  <button 
+                    type="button" 
+                    onClick={downloadCSVTemplate} 
+                    className="flex items-center p-1.5 bg-slate-900 hover:bg-[#1e293b] text-slate-350 rounded-lg transition-colors border border-[#1e293b]" 
+                    title="Baixar Modelo de Excel em formato CSV"
+                  >
+                    <Download size={14} className="mr-1" /> <span className="text-[10px] font-bold">Padrão</span>
+                  </button>
+                  <button 
+                    type="button" 
+                    onClick={() => fileInputRef.current?.click()} 
+                    className="flex items-center p-1.5 bg-[#4ade80]/10 hover:bg-[#4ade80]/20 text-[#4ade80] rounded-lg transition-colors border border-[#4ade80]/20" 
+                    title="Importar planilhas preenchidas"
+                  >
+                    <Upload size={14} className="mr-1" />
+                    <span className="text-[10px] font-bold">Planilha</span>
+                  </button>
+                  <input 
+                    type="file" 
+                    accept=".csv" 
+                    ref={fileInputRef} 
+                    onChange={handleFileUpload} 
+                    className="hidden" 
+                  />
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Tipo</label>
+                  <select 
+                    className={`w-full bg-slate-950 border border-[#1e293b] rounded-xl p-3 text-sm outline-none focus:border-[#60a5fa] ${formData.type === 'income' ? 'text-[#4ade80]' : 'text-[#fb7185]'}`} 
+                    value={formData.type} 
+                    onChange={(e) => handleTypeChange(e.target.value as 'income' | 'expense')}
+                  >
+                    <option className="bg-[#0f172a] text-[#fb7185]" value="expense">Despesa</option>
+                    <option className="bg-[#0f172a] text-[#4ade80]" value="income">Receita</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Valor (R$)</label>
+                  <input 
+                    type="number" 
+                    step="0.01" 
+                    required 
+                    placeholder="0.00" 
+                    className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
+                    value={formData.amount} 
+                    onChange={e => setFormData({ ...formData, amount: e.target.value })} 
+                  />
+                </div>
+              </div>
+              
+              <div>
+                <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Descrição</label>
                 <input 
-                  type="file" 
-                  accept=".csv" 
-                  ref={fileInputRef} 
-                  onChange={handleFileUpload} 
-                  className="hidden" 
+                  type="text" 
+                  required 
+                  placeholder="Ex: Conta de Energia" 
+                  className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
+                  value={formData.description} 
+                  onChange={e => setFormData({ ...formData, description: e.target.value })} 
                 />
               </div>
-            )}
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-2 gap-3">
+              
               <div>
-                <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Tipo</label>
+                <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Categoria</label>
                 <select 
-                  className={`w-full bg-slate-950 border border-[#1e293b] rounded-xl p-3 text-sm outline-none focus:border-[#60a5fa] ${formData.type === 'income' ? 'text-[#4ade80]' : 'text-[#fb7185]'}`} 
-                  value={formData.type} 
-                  onChange={(e) => handleTypeChange(e.target.value as 'income' | 'expense')}
+                  className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none cursor-pointer" 
+                  value={formData.category} 
+                  onChange={e => setFormData({ ...formData, category: e.target.value })}
                 >
-                  <option className="bg-[#0f172a] text-[#fb7185]" value="expense">Despesa</option>
-                  <option className="bg-[#0f172a] text-[#4ade80]" value="income">Receita</option>
+                  {activeCategoryList.map(c => <option className="bg-[#0f172a] text-white" key={c} value={c}>{c}</option>)}
                 </select>
               </div>
-              <div>
-                <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Valor (R$)</label>
-                <input 
-                  type="number" 
-                  step="0.01" 
-                  required 
-                  placeholder="0.00" 
-                  className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
-                  value={formData.amount} 
-                  onChange={e => setFormData({ ...formData, amount: e.target.value })} 
-                />
-              </div>
-            </div>
-            
-            <div>
-              <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Descrição</label>
-              <input 
-                type="text" 
-                required 
-                placeholder="Ex: Conta de Energia" 
-                className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
-                value={formData.description} 
-                onChange={e => setFormData({ ...formData, description: e.target.value })} 
-              />
-            </div>
-            
-            <div>
-              <label className="block text-[11px] text-slate-500 font-medium mb-1 uppercase tracking-wider">Categoria</label>
-              <select 
-                className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none cursor-pointer" 
-                value={formData.category} 
-                onChange={e => setFormData({ ...formData, category: e.target.value })}
-              >
-                {activeCategoryList.map(c => <option className="bg-[#0f172a] text-white" key={c} value={c}>{c}</option>)}
-              </select>
-            </div>
 
-            {!editingId && (
-              <div className="pt-4 border-t border-[#1e293b] space-y-3 mt-4">
-                {formData.type === 'expense' && (
+              {!editingId && (
+                <div className="pt-4 border-t border-[#1e293b] space-y-3 mt-4">
+                  {formData.type === 'expense' && (
+                    <label className="flex items-center space-x-2 text-sm text-slate-300 cursor-pointer">
+                      <input 
+                        type="checkbox" 
+                        className="rounded bg-slate-950 border-[#1e293b] text-[#60a5fa] focus:ring-[#60a5fa] w-4 h-4" 
+                        checked={formData.isInstallment} 
+                        onChange={e => setFormData({ ...formData, isInstallment: e.target.checked, isRecurring: false })} 
+                      />
+                      <span>Compra parcelada?</span>
+                    </label>
+                  )}
+                  
+                  {formData.isInstallment && formData.type === 'expense' && (
+                    <div className="bg-slate-950/50 p-3 rounded-xl border border-[#1e293b] mt-2">
+                      <label className="block text-xs text-slate-400 mb-1">Quantidade de Parcelas</label>
+                      <input 
+                        type="number" 
+                        min="2" 
+                        max="48" 
+                        className="w-full bg-slate-900 border border-[#1e293b]/70 text-white rounded-xl p-2 text-sm outline-none" 
+                        value={formData.installmentsCount} 
+                        onChange={e => setFormData({ ...formData, installmentsCount: parseInt(e.target.value) || 2 })} 
+                      />
+                    </div>
+                  )}
+                  
                   <label className="flex items-center space-x-2 text-sm text-slate-300 cursor-pointer">
                     <input 
                       type="checkbox" 
                       className="rounded bg-slate-950 border-[#1e293b] text-[#60a5fa] focus:ring-[#60a5fa] w-4 h-4" 
-                      checked={formData.isInstallment} 
-                      onChange={e => setFormData({ ...formData, isInstallment: e.target.checked, isRecurring: false })} 
+                      checked={formData.isRecurring} 
+                      onChange={e => setFormData({ ...formData, isRecurring: e.target.checked, isInstallment: false, recurringEndPeriod: formData.recurringEndPeriod || addMonthsToPeriod(selectedPeriod, 11) })} 
                     />
-                    <span>Compra parcelada?</span>
+                    <span>Lançamento fixo recorrente?</span>
                   </label>
-                )}
-                
-                {formData.isInstallment && formData.type === 'expense' && (
-                  <div className="bg-slate-950/50 p-3 rounded-xl border border-[#1e293b] mt-2">
-                    <label className="block text-xs text-slate-400 mb-1">Quantidade de Parcelas</label>
-                    <input 
-                      type="number" 
-                      min="2" 
-                      max="48" 
-                      className="w-full bg-slate-900 border border-[#1e293b]/70 text-white rounded-xl p-2 text-sm outline-none" 
-                      value={formData.installmentsCount} 
-                      onChange={e => setFormData({ ...formData, installmentsCount: parseInt(e.target.value) || 2 })} 
-                    />
-                  </div>
-                )}
-                
-                <label className="flex items-center space-x-2 text-sm text-slate-300 cursor-pointer">
-                  <input 
-                    type="checkbox" 
-                    className="rounded bg-slate-950 border-[#1e293b] text-[#60a5fa] focus:ring-[#60a5fa] w-4 h-4" 
-                    checked={formData.isRecurring} 
-                    onChange={e => setFormData({ ...formData, isRecurring: e.target.checked, isInstallment: false, recurringEndPeriod: formData.recurringEndPeriod || addMonthsToPeriod(selectedPeriod, 11) })} 
-                  />
-                  <span>Lançamento fixo recorrente?</span>
-                </label>
-                
-                {formData.isRecurring && (
-                  <div className="bg-slate-950/50 p-3 rounded-xl border border-[#1e293b] mt-2">
-                    <label className="block text-xs text-slate-400 mb-1">Até qual mês repetir?</label>
-                    <input 
-                      type="month" 
-                      required 
-                      className="w-full bg-slate-900 border border-[#1e293b]/70 text-white rounded-xl p-2 text-sm outline-none focus:border-[#60a5fa]" 
-                      value={formData.recurringEndPeriod} 
-                      min={selectedPeriod} 
-                      onChange={e => setFormData({ ...formData, recurringEndPeriod: e.target.value })} 
-                    />
-                  </div>
-                )}
-              </div>
-            )}
-
-            <div className="flex space-x-2 pt-4">
-              {editingId && (
-                <button 
-                  type="button" 
-                  onClick={() => { setEditingId(null); setFormData(defaultForm); }} 
-                  className="w-1/3 bg-slate-900 hover:bg-[#1e293b] text-white text-sm font-semibold py-3 rounded-xl border border-[#1e293b] transition-colors cursor-pointer"
-                >
-                  Cancelar
-                </button>
+                  
+                  {formData.isRecurring && (
+                    <div className="bg-slate-950/50 p-3 rounded-xl border border-[#1e293b] mt-2">
+                      <label className="block text-xs text-slate-400 mb-1">Até qual mês repetir?</label>
+                      <input 
+                        type="month" 
+                        required 
+                        className="w-full bg-slate-900 border border-[#1e293b]/70 text-white rounded-xl p-2 text-sm outline-none focus:border-[#60a5fa]" 
+                        value={formData.recurringEndPeriod} 
+                        min={selectedPeriod} 
+                        onChange={e => setFormData({ ...formData, recurringEndPeriod: e.target.value })} 
+                      />
+                    </div>
+                  )}
+                </div>
               )}
+
+              <div className="flex space-x-2 pt-4">
+                {editingId && (
+                  <button 
+                    type="button" 
+                    onClick={() => { setEditingId(null); setFormData(defaultForm); }} 
+                    className="w-1/3 bg-slate-900 hover:bg-[#1e293b] text-white text-sm font-semibold py-3 rounded-xl border border-[#1e293b] transition-colors cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                )}
+                <button 
+                  type="submit" 
+                  className={`flex-1 text-white text-sm font-bold py-3 rounded-xl transition-colors cursor-pointer ${editingId ? 'bg-blue-600 hover:bg-blue-500' : 'bg-[#1e293b] hover:bg-[#1e293b]/80 border border-[#1e293b]'}`}
+                >
+                  {editingId ? 'Salvar Alterações' : 'Salvar no Florest'}
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* WIDGET DO ASSISTENTE PIERRE IA */}
+          <div className="bg-[#0f172a] border border-[#1e293b] p-6 rounded-3xl h-fit shadow-lg relative overflow-hidden">
+            <div className="absolute top-0 right-0 w-32 h-32 bg-[#60a5fa]/5 rounded-full blur-2xl pointer-events-none" />
+            
+            <div className="flex items-center justify-between mb-4 border-b border-[#1e293b] pb-3">
+              <h3 className="text-white font-bold flex items-center text-sm">
+                <Sparkles size={16} className="text-[#60a5fa] mr-2 animate-pulse" />
+                Assistente Pierre IA 🌟
+              </h3>
+              <span className="text-[9px] bg-[#60a5fa]/10 text-[#60a5fa] border border-[#60a5fa]/20 px-2 py-0.5 rounded-full font-bold uppercase tracking-wider">
+                Automático
+              </span>
+            </div>
+
+            <p className="text-[11px] text-slate-400 mb-4 leading-relaxed">
+              Digite livremente o que gastou ou recebeu (Ex: <em>"recebi pix de 120 da maria"</em> ou <em>"gastei 45 no almoço"</em>) e deixa o Pierre estruturar e lançar para você!
+            </p>
+
+            <div className="space-y-3">
+              <div>
+                <textarea 
+                  rows={2}
+                  placeholder="Ex: Paguei 35 reais de uber agora de tarde..."
+                  value={aiPrompt}
+                  onChange={(e) => setAiPrompt(e.target.value)}
+                  disabled={aiLoading}
+                  className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none placeholder:text-slate-600 resize-none font-medium leading-relaxed"
+                />
+              </div>
+
+              {aiError && (
+                <p className="text-[11px] text-[#fb7185] bg-[#fb7185]/10 border border-[#fb7185]/20 p-2.5 rounded-lg leading-relaxed">
+                  {aiError}
+                </p>
+              )}
+
+              {/* RETORNO SUGERIDO COM MICRO-BOTÕES DE DECISÃO */}
+              {aiSuggested && (
+                <div className="bg-slate-950/60 border border-[#60a5fa]/35 p-4 rounded-2xl relative overflow-hidden">
+                  <div className="absolute top-0 right-0 w-16 h-16 bg-[#60a5fa]/10 rounded-full blur-xl pointer-events-none" />
+                  <p className="text-[10px] text-[#60a5fa] font-bold uppercase tracking-wider mb-2 flex items-center">
+                    <Sparkles size={10} className="mr-1" /> Pierre IA Sugere:
+                  </p>
+
+                  <div className="space-y-2">
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-slate-400">Tipo:</span>
+                      <span className={`font-bold px-2 py-0.5 rounded text-[10px] uppercase tracking-wider ${aiSuggested.type === 'income' ? 'bg-[#4ade80]/10 text-[#4ade80]' : 'bg-[#fb7185]/10 text-[#fb7185]'}`}>
+                        {aiSuggested.type === 'income' ? 'Receita' : 'Despesa'}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-slate-400">Descrição:</span>
+                      <span className="font-semibold text-white max-w-[150px] truncate">{aiSuggested.description}</span>
+                    </div>
+
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-slate-400">Valor:</span>
+                      <span className={`font-bold font-mono text-sm ${aiSuggested.type === 'income' ? 'text-[#4ade80]' : 'text-[#fb7185]'}`}>
+                        R$ {aiSuggested.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                      </span>
+                    </div>
+
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-slate-400">Categoria:</span>
+                      <span className="font-medium text-slate-200">{aiSuggested.category}</span>
+                    </div>
+
+                    <div className="flex justify-between items-center text-xs">
+                      <span className="text-slate-400">Mês Ref:</span>
+                      <span className="font-mono text-slate-300">{aiSuggested.period}</span>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-[#1e293b] flex gap-2">
+                    <button 
+                      onClick={handleAIConfirm}
+                      className="flex-1 bg-[#4ade80]/15 hover:bg-[#4ade80]/25 text-[#4ade80] py-2 rounded-xl transition-all font-bold text-xs flex items-center justify-center cursor-pointer border border-[#4ade80]/20"
+                    >
+                      <Check size={13} className="mr-1" /> Lançar Direto
+                    </button>
+                    <button 
+                      onClick={handleAIApplyToForm}
+                      className="flex-1 bg-slate-900 hover:bg-[#1e293b] text-slate-200 py-2 rounded-xl transition-colors font-semibold text-xs flex items-center justify-center cursor-pointer border border-[#1e293b]"
+                    >
+                      Editar Lançam.
+                    </button>
+                    <button 
+                      onClick={() => setAiSuggested(null)}
+                      title="Descartar"
+                      className="bg-transparent hover:bg-[#fb7185]/15 text-slate-550 hover:text-[#fb7185] p-2 rounded-xl transition-all cursor-pointer border border-transparent hover:border-[#fb7185]/20 flex items-center justify-center"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <button 
-                type="submit" 
-                className={`flex-1 text-white text-sm font-bold py-3 rounded-xl transition-colors cursor-pointer ${editingId ? 'bg-blue-600 hover:bg-blue-500' : 'bg-[#1e293b] hover:bg-[#1e293b]/80 border border-[#1e293b]'}`}
+                onClick={handleAIAnalyze}
+                disabled={aiLoading}
+                className="w-full bg-[#1e293b] hover:bg-[#1e293b]/80 border border-[#1e293b]/50 text-white font-bold py-3.5 text-xs rounded-xl transition-all cursor-pointer flex items-center justify-center shadow-md disabled:opacity-40 disabled:cursor-not-allowed"
               >
-                {editingId ? 'Salvar Alterações' : 'Salvar no Florest'}
+                {aiLoading ? (
+                  <>
+                    <Loader2 className="animate-spin mr-2" size={14} />
+                    Pierre Interpretando...
+                  </>
+                ) : (
+                  <>
+                    <Sparkles size={14} className="mr-2 text-[#60a5fa]" />
+                    Analisar com Pierre IA
+                  </>
+                )}
               </button>
             </div>
-          </form>
+          </div>
         </div>
 
         {/* LISTAGEM DE TRANSAÇÕES */}

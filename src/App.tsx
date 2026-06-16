@@ -40,6 +40,7 @@ export default function App() {
   const [expenseCategories, setExpenseCategories] = useState<string[]>(INITIAL_CATEGORIES);
   const [categoryLimits, setCategoryLimits] = useState<{ [category: string]: number }>({});
   const [subscription, setSubscription] = useState<SubscriptionInfo | null>(null);
+  const [pierreApiKey, setPierreApiKey] = useState('');
 
   // Monitorar autenticação do Firebase
   useEffect(() => {
@@ -127,12 +128,24 @@ export default function App() {
       handleFirestoreError(error, OperationType.GET, `users/${user.uid}/subscription/info`);
     });
 
+    // Carregar chave do Pierre IA
+    const unsubPierre = onSnapshot(doc(db, 'users', user.uid, 'settings', 'pierre'), (docSnap) => {
+      if (docSnap.exists() && docSnap.data().apiKey) {
+        setPierreApiKey(docSnap.data().apiKey);
+      } else {
+        setPierreApiKey(import.meta.env.VITE_PIERRE_API_KEY || '');
+      }
+    }, () => {
+      setPierreApiKey(import.meta.env.VITE_PIERRE_API_KEY || '');
+    });
+
     return () => {
       unsubPlans();
       unsubActuals();
       unsubCats();
       unsubLimits();
       unsubSub();
+      unsubPierre();
     };
   }, [user]);
 
@@ -307,6 +320,7 @@ export default function App() {
               subtitle="Gerencie seus gastos previstos e previsões automáticas de caixa."
               typeLabel="Previsto"
               newLabel="Nova Previsão"
+              pierreApiKey={pierreApiKey}
             />
           )}
 
@@ -322,6 +336,7 @@ export default function App() {
               typeLabel="Realizado"
               newLabel="Adicionar Despesa Real"
               mobileInputOnly={isMobile} // No mobile esconde os gráficos de faturamento pesado e abre direto o formulário de fluxo de caixa expresso!
+              pierreApiKey={pierreApiKey}
             />
           )}
 
@@ -331,6 +346,7 @@ export default function App() {
               categories={expenseCategories}
               subscription={subscription}
               categoryLimits={categoryLimits}
+              pierreApiKey={pierreApiKey}
             />
           )}
 

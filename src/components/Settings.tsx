@@ -20,6 +20,7 @@ interface SettingsProps {
   categories: string[];
   subscription: SubscriptionInfo | null;
   categoryLimits: { [category: string]: number };
+  pierreApiKey: string;
 }
 
 const calculateDaysRemaining = (expiresAt: string | undefined): number => {
@@ -32,13 +33,17 @@ export default function SettingsPage({
   user,
   categories,
   subscription,
-  categoryLimits
+  categoryLimits,
+  pierreApiKey
 }: SettingsProps) {
   const [newCat, setNewCat] = useState('');
   const [name, setName] = useState(user.displayName || 'Utilizador');
   const [password, setPassword] = useState('');
   const [msg, setMsg] = useState({ text: '', type: '' });
   const [loadingProfile, setLoadingProfile] = useState(false);
+  
+  const [localPierreKey, setLocalPierreKey] = useState(pierreApiKey);
+  const [savingPierre, setSavingPierre] = useState(false);
 
   // Armazena limites locais temporários específicos das categorias
   const [localLimits, setLocalLimits] = useState<{ [cat: string]: string }>({});
@@ -53,6 +58,24 @@ export default function SettingsPage({
     });
     setLocalLimits(limitsMap);
   }, [categories, categoryLimits]);
+
+  useEffect(() => {
+    setLocalPierreKey(pierreApiKey);
+  }, [pierreApiKey]);
+
+  const handleSavePierreKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingPierre(true);
+    try {
+      await setDoc(doc(db, 'users', user.uid, 'settings', 'pierre'), { apiKey: localPierreKey.trim() });
+      setMsg({ text: 'Chave de API Pierre IA atualizada no banco privado!', type: 'success' });
+      setTimeout(() => setMsg({ text: '', type: '' }), 3000);
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `users/${user.uid}/settings/pierre`);
+    } finally {
+      setSavingPierre(false);
+    }
+  };
 
   const handleAddCategory = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -180,59 +203,96 @@ export default function SettingsPage({
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         
-        {/* EDITAR SEU PERFIL */}
-        <div className="bg-[#0f172a] border border-[#1e293b] p-6 rounded-3xl h-fit shadow-lg">
-          <h3 className="text-white font-bold mb-6 flex items-center text-sm border-b border-[#1e293b] pb-3">
-            <UserIcon size={18} className="mr-2 text-[#60a5fa]" /> Perfil de Usuário
-          </h3>
-          
-          <form onSubmit={handleUpdateProfile} className="space-y-4">
-            <div>
-              <label htmlFor="displayname-input" className="block text-[11px] text-slate-500 font-semibold mb-1 uppercase tracking-wider">Nome de Exibição</label>
-              <input 
-                id="displayname-input"
-                type="text" 
-                required 
-                value={name} 
-                onChange={e => setName(e.target.value)} 
-                className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
-              />
-            </div>
-            <div>
-              <label className="block text-[11px] text-slate-500 font-semibold mb-1 uppercase tracking-wider">E-mail de Login (Imutável)</label>
-              <input 
-                type="email" 
-                disabled 
-                value={user.email || ''} 
-                className="w-full bg-slate-950 border border-[#1e293b] text-slate-500 rounded-xl p-3 text-sm cursor-not-allowed outline-none" 
-              />
-            </div>
+        {/* COLUNA ESQUERDA: PERFIL E PIERRE IA */}
+        <div className="space-y-8 lg:col-span-1">
+          {/* EDITAR SEU PERFIL */}
+          <div className="bg-[#0f172a] border border-[#1e293b] p-6 rounded-3xl h-fit shadow-lg">
+            <h3 className="text-white font-bold mb-6 flex items-center text-sm border-b border-[#1e293b] pb-3">
+              <UserIcon size={18} className="mr-2 text-[#60a5fa]" /> Perfil de Usuário
+            </h3>
             
-            <div className="pt-4 border-t border-[#1e293b]">
-              <h4 className="text-sm font-bold text-white mb-4 flex items-center">
-                <Key size={16} className="mr-2 text-slate-400" /> Segurança de Acesso
-              </h4>
-              <label htmlFor="newpassword-input" className="block text-[11px] text-slate-400 font-semibold mb-1 uppercase tracking-wider">Redefinir Nova Senha</label>
-              <input 
-                id="newpassword-input"
-                type="password" 
-                minLength={6} 
-                placeholder="Deixe em branco para não alterar" 
-                value={password} 
-                onChange={e => setPassword(e.target.value)} 
-                className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
-              />
-            </div>
+            <form onSubmit={handleUpdateProfile} className="space-y-4">
+              <div>
+                <label htmlFor="displayname-input" className="block text-[11px] text-slate-500 font-semibold mb-1 uppercase tracking-wider">Nome de Exibição</label>
+                <input 
+                  id="displayname-input"
+                  type="text" 
+                  required 
+                  value={name} 
+                  onChange={e => setName(e.target.value)} 
+                  className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] text-slate-500 font-semibold mb-1 uppercase tracking-wider">E-mail de Login (Imutável)</label>
+                <input 
+                  type="email" 
+                  disabled 
+                  value={user.email || ''} 
+                  className="w-full bg-slate-950 border border-[#1e293b] text-slate-500 rounded-xl p-3 text-sm cursor-not-allowed outline-none" 
+                />
+              </div>
+              
+              <div className="pt-4 border-t border-[#1e293b]">
+                <h4 className="text-sm font-bold text-white mb-4 flex items-center">
+                  <Key size={16} className="mr-2 text-slate-400" /> Segurança de Acesso
+                </h4>
+                <label htmlFor="newpassword-input" className="block text-[11px] text-slate-400 font-semibold mb-1 uppercase tracking-wider">Redefinir Nova Senha</label>
+                <input 
+                  id="newpassword-input"
+                  type="password" 
+                  minLength={6} 
+                  placeholder="Deixe em branco para não alterar" 
+                  value={password} 
+                  onChange={e => setPassword(e.target.value)} 
+                  className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none" 
+                />
+              </div>
 
-            <button 
-              type="submit" 
-              disabled={loadingProfile}
-              className="w-full bg-[#1e293b] hover:bg-[#1e293b]/80 border border-[#1e293b]/50 text-white text-xs font-bold py-3 rounded-xl transition-colors mt-4 flex items-center justify-center cursor-pointer"
-            >
-              {loadingProfile ? <Loader2 className="animate-spin mr-2" size={14} /> : <Check size={14} className="mr-2" />}
-              Salvar Alterações
-            </button>
-          </form>
+              <button 
+                type="submit" 
+                disabled={loadingProfile}
+                className="w-full bg-[#1e293b] hover:bg-[#1e293b]/80 border border-[#1e293b]/50 text-white text-xs font-bold py-3 rounded-xl transition-colors mt-4 flex items-center justify-center cursor-pointer"
+              >
+                {loadingProfile ? <Loader2 className="animate-spin mr-2" size={14} /> : <Check size={14} className="mr-2" />}
+                Salvar Alterações
+              </button>
+            </form>
+          </div>
+
+          {/* INTEGRACAO PIERRE IA */}
+          <div className="bg-[#0f172a] border border-[#1e293b] p-6 rounded-3xl h-fit shadow-lg block">
+            <h3 className="text-white font-bold mb-4 flex items-center text-sm border-b border-[#1e293b] pb-3">
+              <span className="w-2.5 h-2.5 rounded-full bg-[#60a5fa] animate-pulse mr-2"></span>
+              Integração Pierre IA
+            </h3>
+            <p className="text-[11px] text-slate-400 mb-4 leading-relaxed">
+              Configure seu token da API do Pierre IA para ativar os lançamentos expressos por linguagem natural. Seus textos e comandos serão interpretados de forma inteligente pela IA do Pierre para gerar lançamentos estruturados de gastos e receitas.
+            </p>
+            
+            <form onSubmit={handleSavePierreKey} className="space-y-4">
+              <div>
+                <label htmlFor="pierrekey-input" className="block text-[11px] text-slate-500 font-semibold mb-1 uppercase tracking-wider">Sua API Key do Pierre IA</label>
+                <input 
+                  id="pierrekey-input"
+                  type="password" 
+                  placeholder="Insira sua chave sk-..." 
+                  value={localPierreKey} 
+                  onChange={e => setLocalPierreKey(e.target.value)} 
+                  className="w-full bg-slate-950 border border-[#1e293b] text-white rounded-xl p-3 text-sm focus:border-[#60a5fa] outline-none font-mono" 
+                />
+              </div>
+              
+              <button 
+                type="submit" 
+                disabled={savingPierre}
+                className="w-full bg-[#1e293b] hover:bg-[#1e293b]/80 border border-[#1e293b]/50 text-white text-xs font-bold py-3.5 rounded-xl transition-colors mt-2 flex items-center justify-center cursor-pointer shadow-md"
+              >
+                {savingPierre ? <Loader2 className="animate-spin mr-2" size={14} /> : <Check size={14} className="mr-2" />}
+                Salvar Token Pierre IA
+              </button>
+            </form>
+          </div>
         </div>
 
         {/* CONTROLE DE CATEGORIAS E SEUS LIMITES */}

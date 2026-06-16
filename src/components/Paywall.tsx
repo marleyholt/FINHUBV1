@@ -7,7 +7,7 @@ import React from 'react';
 import { AlertTriangle, Lock, Trash2, CreditCard } from 'lucide-react';
 import { User } from 'firebase/auth';
 
-const PAYMENT_LINK = 'https://mpago.la/2qMAkeh';
+const PAYMENT_LINK = 'https://mpago.la/22QhzkR';
 
 interface PaywallProps {
   user: User;

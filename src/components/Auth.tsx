@@ -14,7 +14,7 @@ import { auth, db } from '../lib/firebase';
 import { Lock, Loader2, ArrowLeft } from 'lucide-react';
 
 const INITIAL_CATEGORIES = ['Habitação', 'Alimentação', 'Lazer', 'Transporte', 'Saúde', 'Educação', 'Outros'];
-const PAYMENT_LINK = 'https://mpago.la/2qMAkeh';
+const PAYMENT_LINK = 'https://mpago.la/22QhzkR';
 
 interface AuthProps {
   onBackToLanding: () => void;

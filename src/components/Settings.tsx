@@ -13,7 +13,7 @@ import {
   Loader2, Check, AlertCircle, DollarSign
 } from 'lucide-react';
 
-const PAYMENT_LINK = 'https://mpago.la/2qMAkeh';
+const PAYMENT_LINK = 'https://mpago.la/22QhzkR';
 
 interface SettingsProps {
   user: User;

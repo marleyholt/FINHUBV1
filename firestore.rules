@@ -1,0 +1,119 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Rede de Segurança Global (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Funções auxiliares fundamentais e seguras
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && request.auth.token.email == 'admin@finhub.com';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Helpers de dados entrantes e existentes
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- REGRAS DE USUÁRIOS E CONFIGURAÇÕES ---
+
+    // Coleções de configurações do usuário
+    match /users/{userId}/settings/{settingId} {
+      allow get, write: if isOwner(userId);
+      allow list: if isOwner(userId);
+    }
+
+    // Transações Planejadas (Previstas)
+    match /users/{userId}/plannedTransactions/{transactionId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if isOwner(userId);
+      
+      allow create: if isOwner(userId) 
+        && isValidTransaction(incoming());
+        
+      allow update: if isOwner(userId) 
+        && isValidTransaction(incoming());
+    }
+
+    // Transações Reais (Efetivadas)
+    match /users/{userId}/actualTransactions/{transactionId} {
+      allow get, delete: if isOwner(userId);
+      allow list: if isOwner(userId);
+      
+      allow create: if isOwner(userId) 
+        && isValidTransaction(incoming());
+        
+      allow update: if isOwner(userId) 
+        && isValidTransaction(incoming());
+    }
+
+    // Informação de Assinatura do Usuário
+    match /users/{userId}/subscription/info {
+      // O usuário pode ler o seu próprio status de assinatura
+      allow get: if isOwner(userId);
+      // O usuário pode criar a sua assinatura inicial (trial de 3 dias no registro)
+      allow create: if isOwner(userId) 
+        && incoming().status == 'active' 
+        && incoming().plan == 'trial'
+        && incoming().expiresAt is string 
+        && incoming().expiresAt.size() <= 40;
+      // can ONLY be updated by the Admin (to renew)
+      allow update: if isAdmin() || (isOwner(userId) && incoming().status == 'expired' && existing().status == 'active');
+      allow delete: if isAdmin();
+    }
+
+    // --- PAINEL DE CONTROLE DE ADMINISTRAÇÃO ---
+    // Registro duplicado e centralizado para o admin monitorar as assinaturas de forma privada
+    match /admin_registry/{userId} {
+      // Somente o admin consegue ler todos os registros corporativos
+      allow list: if isAdmin();
+      allow get: if isAdmin() || isOwner(userId);
+      
+      // O próprio usuário pode criar o seu perfil inicial de subscrição
+      allow create: if isOwner(userId) 
+        && incoming().status == 'active'
+        && incoming().email == request.auth.token.email
+        && incoming().createdAt is string && incoming().createdAt.size() <= 40
+        && incoming().expiresAt is string && incoming().expiresAt.size() <= 40;
+        
+      // Apenas o Admin pode modificar assinaturas
+      allow update: if isAdmin() 
+        && incoming().expiresAt is string && incoming().expiresAt.size() <= 40
+        && incoming().status is string && incoming().status.size() <= 15
+        && incoming().email == existing().email;
+        
+      allow delete: if isAdmin();
+    }
+
+    // --- FUNÇÕES DE VALIDAÇÃO DE NEGÓCIO ---
+
+    function isValidTransaction(data) {
+      return data.type is string 
+        && (data.type == 'income' || data.type == 'expense')
+        && data.description is string && data.description.size() > 0 && data.description.size() <= 150
+        && data.amount is number && data.amount >= 0
+        && data.category is string && data.category.size() > 0 && data.category.size() <= 60
+        && data.period is string && data.period.size() == 7 // Formato YYYY-MM
+        && (data.isInstallment == null || data.isInstallment is bool)
+        && (data.isRecurring == null || data.isRecurring is bool);
+    }
+  }
+}

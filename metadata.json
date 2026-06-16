@@ -1,0 +1,6 @@
+{
+  "name": "FinHub",
+  "description": "Plataforma avançada de gestão orçamentária familiar que cruza gastos previstos com lançamentos reais, com controle de limites de gastos mensais e alertas inteligentes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
